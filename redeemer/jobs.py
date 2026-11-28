@@ -5,6 +5,7 @@ import traceback
 from collections import deque
 
 from . import matching
+from .humble_library import KEY_NAMESPACE
 from .steam_client import code_to_label, valid_steam_key
 
 
@@ -139,11 +140,11 @@ class JobRunner:
         self._require_humble()
         self._say("Fetching your entire Humble library (this can take a minute)...",
                   phase="sync_humble")
-        orders = self.humble.fetch_orders()
-        if not orders:
-            raise RuntimeError("Humble returned no orders — try signing in again.")
-        tpks = list(matching_find_tpks(orders))
-        self._say(f"Found {len(orders)} orders containing {len(tpks)} key entries. Saving...")
+        library = self.humble.fetch_library(self._progress, self._cancel.is_set)
+        if library is None or self._cancel.is_set():
+            return
+        tpks, missing = library
+        self._say(f"Found {len(tpks)} key entries. Saving...")
         new = 0
         for i, tpk in enumerate(tpks):
             if self.store.upsert_humble_key(tpk):
@@ -151,14 +152,12 @@ class JobRunner:
             if i % 100 == 0:
                 self._progress(i + 1, len(tpks))
         self._progress(len(tpks), len(tpks))
-        purged = self.store.purge_bootstrap_rows()
-        if purged:
-            self._say(f"Cleaned up {purged} placeholder rows from the CSV bootstrap.")
         applied = self.store.apply_legacy_statuses()
         self.store.log_event("sync_humble",
                              detail=f"{len(tpks)} entries, {new} new, legacy applied to {applied}")
+        coverage = f" Humble repeated pages or entries, leaving {missing} rows unseen." if missing else ""
         self._say(f"Humble sync complete: {len(tpks)} entries ({new} new). "
-                  f"Applied historical status to {applied} entries.")
+                  f"Applied historical status to {applied} entries.{coverage}")
 
     def _job_sync_steam(self, params):
         settings = self.store.get_settings()
@@ -209,8 +208,7 @@ class JobRunner:
         skipped = [k for k in keys if not can_reveal(k)]
         keys = [k for k in keys if can_reveal(k)]
         if skipped:
-            self._say(f"{len(skipped)} entries came from the CSV bootstrap and need a "
-                      "Humble sync before they can be revealed — run Sync Humble.")
+            self._say(f"{len(skipped)} entries need a Humble sync or require manual reveal in your Humble Library.")
         self._say(f"Revealing {len(keys)} keys on Humble...", phase="reveal")
         done = 0
         for i, key in enumerate(keys):
@@ -265,6 +263,12 @@ class JobRunner:
                 break
             self._progress(i + 1, len(keys))
 
+            key_val = key["redeemed_key_val"]
+            if not key_val and auto_reveal and not can_reveal(key):
+                self._say(f"{key['human_name']}: reveal this key in your Humble Library "
+                          "or run Sync Humble. Skipped.")
+                continue
+
             # Duplicate guard: same game twice in one run burns the failure limit
             ident = key["steam_app_id"] or matching.normalize(key["human_name"])
             if ident in seen_this_run:
@@ -273,11 +277,6 @@ class JobRunner:
                 continue
             seen_this_run.add(ident)
 
-            key_val = key["redeemed_key_val"]
-            if not key_val and auto_reveal and not can_reveal(key):
-                self._say(f"{key['human_name']}: from CSV bootstrap — run Sync Humble "
-                          "before this key can be revealed. Skipped.")
-                continue
             if not key_val and auto_reveal:
                 ok, value = self.humble.reveal_key(
                     key["gamekey"], key["machine_name"], key["keyindex"])
@@ -361,82 +360,8 @@ class JobRunner:
                   + ", ".join(f"{k}: {v}" for k, v in stats.items()))
 
     def _job_claim_choices(self, params):
-        """Claim every unclaimed game in every Humble Choice/Monthly month."""
-        self._require_humble()
-        self._say("Fetching your orders to find Choice months...", phase="claim_choices")
-        orders = self.humble.fetch_orders()
-        if not orders:
-            raise RuntimeError("Humble returned no orders — try signing in again.")
-
-        claimed = 0
-        manual = []
-        touched_orders = []
-        months_with_games = 0
-
-        months = self.humble.get_choice_months(
-            orders, progress=lambda c, t, name: self._progress(c, t))
-        for month in months:
-            if self._cancel.is_set():
-                break
-            month_name = month["product"].get("human_name", month["product"]["choice_url"])
-            choices = month["available_choices"]
-            remaining = (month.get("choices_remaining", 0)
-                         if month.get("uses_choices") else len(choices))
-            months_with_games += 1
-            self._say(f"{month_name}: {len(choices)} unclaimed games "
-                      f"({remaining} choices available)")
-
-            for choice in choices:
-                if self._cancel.is_set():
-                    break
-                title = choice.get("title", choice.get("display_item_machine_name", "?"))
-                if month.get("uses_choices") and remaining <= 0:
-                    self._say(f"{month_name}: out of choices — skipping the rest.")
-                    break
-                if "tpkds" not in choice:
-                    manual.append((month_name, title))
-                    self.store.log_event("choice_claim", month.get("gamekey", ""),
-                                         choice.get("display_item_machine_name", ""),
-                                         title, detail=f"{month_name}: must be claimed on "
-                                         "the Humble website directly",
-                                         result_label="manual_needed")
-                    continue
-                ok, msg = self.humble.choose_content(
-                    choice["tpkds"][0]["gamekey"],
-                    month["parent_identifier"],
-                    choice["display_item_machine_name"])
-                if ok:
-                    claimed += 1
-                    remaining -= 1
-                    self._say(f"Claimed: {title} ({month_name})")
-                    self.store.log_event("choice_claim", month.get("gamekey", ""),
-                                         choice.get("display_item_machine_name", ""),
-                                         title, detail=month_name, result_label="success")
-                    if month.get("gamekey") and month["gamekey"] not in touched_orders:
-                        touched_orders.append(month["gamekey"])
-                else:
-                    self._say(f"Could not claim {title}: {msg}")
-                    self.store.log_event("choice_claim", month.get("gamekey", ""),
-                                         choice.get("display_item_machine_name", ""),
-                                         title, detail=f"{month_name}: {msg}",
-                                         result_label="error")
-                time.sleep(0.5)
-
-        if touched_orders and not self._cancel.is_set():
-            self._say("Refreshing the claimed months to pick up their new keys...")
-            updated = self.humble.fetch_orders(gamekeys=touched_orders)
-            new = sum(self.store.upsert_humble_key(tpk)
-                      for tpk in matching_find_tpks(updated))
-            self._say(f"Saved {new} new key entries from claimed games.")
-
-        summary = (f"Choice claiming done: {months_with_games} months had unclaimed games, "
-                   f"{claimed} games claimed.")
-        if manual:
-            summary += (f" {len(manual)} need claiming on the Humble site directly: "
-                        + "; ".join(f"{t} ({m})" for m, t in manual[:10]))
-        self.store.log_event("claim_choices_run",
-                             detail=f"claimed={claimed}, manual={len(manual)}")
-        self._say(summary)
+        self._say("Claim Choice games in your Humble Library, then run Sync Humble.",
+                  phase="claim_choices")
 
     def _job_verify_licenses(self, params):
         """Cross-reference Steam's account licenses against redeemed keys."""
@@ -860,9 +785,6 @@ class JobRunner:
                   + (f", {confirmed} auto-confirmed" if confirmed else "") + ".")
 
     def _job_full_auto(self, params):
-        self._job_claim_choices({})
-        if self._cancel.is_set():
-            return
         self._job_sync_humble({})
         if self._cancel.is_set():
             return
@@ -908,10 +830,9 @@ class JobRunner:
 
 
 def can_reveal(key):
-    """Bootstrap rows imported from master CSVs lack the machine_name/keyindex
-    that Humble's reveal API requires — a live sync fills those in."""
-    return (key["machine_name"]
-            and not key["machine_name"].startswith("csv-import:")
+    """Only eligible, currently identified Library keys can be revealed."""
+    return ((key["machine_name"] or "").startswith(KEY_NAMESPACE)
+            and (key["gamekey"] or "").startswith(KEY_NAMESPACE)
             and key["keyindex"] is not None)
 
 
@@ -933,9 +854,3 @@ def append_legacy_csv(status, key):
             f.write(f"{key['gamekey']},{name},{key['redeemed_key_val']}\n")
     except OSError:
         pass
-
-
-def matching_find_tpks(orders):
-    """Every key-bearing node in the order details."""
-    from .humble_client import find_dict_keys
-    return find_dict_keys(orders, "key_type_human_name", parent=True)

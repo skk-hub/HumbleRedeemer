@@ -222,7 +222,7 @@ dialog input {
       <h3>Actions</h3>
       <div class="actions">
         <button class="btn primary" onclick="startJob('full_auto')"
-          title="The whole pipeline in one click: claim Choice games → sync Humble → sync Steam → match ownership → reveal & redeem every unowned Steam key → verify licenses. Safe to leave running; it waits out Steam's rate limits.">▶ Full auto run</button>
+          title="Sync Humble and Steam, match ownership, reveal eligible Steam keys, redeem unowned games, and verify licenses.">▶ Full auto run</button>
         <button class="btn" onclick="startJob('sync_humble')"
           title="Re-fetch your entire Humble library: new bundles, keys, Choice games, and expiration dates.">Sync Humble</button>
         <button class="btn" onclick="startJob('sync_steam')"
@@ -232,11 +232,11 @@ dialog input {
         <button class="btn" onclick="startJob('reveal')"
           title="Reveal keys on Humble — but only for Steam games you DON'T own. Owned/unmatched keys stay hidden so they can still become gift links.">Reveal candidates</button>
         <button class="btn" onclick="revealAll()"
-          title="Reveal every unrevealed key across ALL stores so you can copy and share them. Permanently gives up the Humble gift-link option for those keys (asks for confirmation).">Reveal ALL keys</button>
+          title="Reveal all eligible Steam keys. Revealing a key can remove its Humble gift-link option.">Reveal eligible Steam keys</button>
         <button class="btn" onclick="startJob('redeem')"
           title="Activate every unowned, unprocessed Steam key on your account. Auto-reveals hidden keys as it goes and rides out Steam's ~50/hour activation limit with a countdown.">Redeem candidates</button>
-        <button class="btn" onclick="startJob('claim_choices')"
-          title="Walk every Humble Choice/Monthly month you've ever had and claim every unclaimed game, then pull the new keys into the app.">Claim Choice games</button>
+        <a class="btn" href="https://www.humblebundle.com/home/library" target="_blank"
+          rel="noopener noreferrer">Open Humble Library</a>
         <button class="btn" onclick="startJob('verify_licenses')"
           title="Read your Steam account's licenses page and confirm which redeemed keys actually landed as key activations — redeemed entries get a ✓lic badge.">Verify Steam licenses</button>
         <!-- GOG auto-redemption disabled for now; GOG keys stay visible with redeem links in the Attention tab
@@ -294,7 +294,7 @@ dialog input {
     <p class="section-note" style="margin-bottom:0">
       Steam keys for games you already own where the key itself was never used.
       Keys refused with Steam's "already owned" error are still valid for other people.
-      For unrevealed spares, <b>Make gift link</b> creates a Humble gift link — the nicest way to hand one out.
+      Create gift links for unrevealed spares in your Humble Library.
       Entries marked <span class="tag warn">verify first</span> came from old runs where we can't tell
       "you already owned it" apart from "someone else used this key" — test those before promising them.
       The <b>Ownership</b> column traces how you came to own each game (run <b>Verify licenses</b> to fill it):
@@ -568,13 +568,10 @@ dialog input {
 <dialog id="dlg-humble">
   <h3>Sign in to Humble Bundle</h3>
   <form onsubmit="loginHumble(event)">
-    <input type="email" id="h-email" placeholder="Email" autocomplete="username">
-    <input type="password" id="h-pass" placeholder="Password" autocomplete="current-password">
-    <input type="text" id="h-guard" placeholder="Email security code" style="display:none">
-    <input type="text" id="h-code" placeholder="2FA code" style="display:none">
+    <p>Complete sign-in on the Humble Bundle website in the window that opens.</p>
     <div class="msg" id="h-msg"></div>
     <div class="actions">
-      <button class="btn primary" type="submit">Sign in</button>
+      <button class="btn primary" type="submit">Open Humble sign-in</button>
       <button class="btn" type="button" onclick="dlg('dlg-humble').close()">Close</button>
     </div>
   </form>
@@ -693,6 +690,7 @@ function render() {
   // GOG sign-in disabled for now (chip is commented out in the header)
   // $("#dot-gog").classList.toggle("on", state.logins.gog);
   // in-app Steam Guard approval picked up by the backend poller
+  showHumbleLogin(state.logins.humble_login);
   if (steamLoginPending && state.logins.steam) {
     resetSteamDialog();
     if (dlg("dlg-steam").open) dlg("dlg-steam").close();
@@ -1262,7 +1260,9 @@ function spareKeyCell(g) {
       <button class="btn" style="padding:2px 8px;font-size:11.5px" data-copy="${esc(v)}">copy</button>`;
   }
   return `<span class="mini">unrevealed</span>
-    <button class="btn" style="padding:2px 8px;font-size:11.5px" onclick="makeGiftLink(${g.id}, this)">Make gift link</button>`;
+    <a class="btn" style="padding:2px 8px;font-size:11.5px"
+       href="https://www.humblebundle.com/home/library" target="_blank"
+       rel="noopener noreferrer">Open Humble</a>`;
 }
 
 function fmtExpiry(g) {
@@ -1581,15 +1581,6 @@ async function rollMarkGiven() {
   await loadSpares();
 }
 
-async function makeGiftLink(id, btn) {
-  if (btn) { btn.disabled = true; btn.textContent = "creating…"; }
-  const r = await fetch("/api/keys/giftlink", { method: "POST",
-    headers: {"Content-Type": "application/json"}, body: JSON.stringify({ id }) });
-  const j = await r.json();
-  if (!j.ok) { alert(j.message); if (btn) { btn.disabled = false; btn.textContent = "Make gift link"; } }
-  else await loadSpares();
-}
-
 /* ---------------- attention ---------------- */
 const ATTN_SECTIONS = [
   ["other_stores", "Other-store game keys", "Real games, wrong launcher. Copy the key, hit the store link, paste."],
@@ -1662,7 +1653,7 @@ async function startJob(type, params) {
 }
 function cancelJob() { fetch("/api/job/cancel", { method: "POST" }); }
 function revealAll() {
-  if (!confirm("Reveal EVERY unrevealed key on Humble (all stores)?\n\n" +
+  if (!confirm("Reveal every eligible unrevealed Steam key on Humble?\n\n" +
       "This exposes the raw key values so you can copy/share them, but removes " +
       "the option to create Humble gift links for these keys. It can't be undone."))
     return;
@@ -1928,20 +1919,26 @@ async function quitApp() {
 /* ---------------- logins ---------------- */
 function openLogin(which) { dlg("dlg-" + which).showModal(); }
 
+function showHumbleLogin(login) {
+  if (!login || login.status === "idle") return;
+  const msg = $("#h-msg");
+  msg.className = login.status === "error" ? "msg err" : "msg";
+  msg.textContent = login.message;
+
+}
+
 async function loginHumble(e) {
   e.preventDefault();
-  const msg = $("#h-msg"); msg.className = "msg"; msg.textContent = "Signing in… (starts a headless browser — can take ~15s)";
-  const r = await fetch("/api/login/humble", { method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      email: $("#h-email").value, password: $("#h-pass").value,
-      guard: $("#h-guard").style.display === "none" ? "" : $("#h-guard").value,
-      code: $("#h-code").style.display === "none" ? "" : $("#h-code").value,
-    }) });
-  const j = await r.json();
-  if (j.status === "ok") { dlg("dlg-humble").close(); msg.textContent = ""; }
-  else if (j.status === "needs_guard") { $("#h-guard").style.display = ""; msg.textContent = j.message; }
-  else if (j.status === "needs_2fa") { $("#h-code").style.display = ""; msg.textContent = j.message; }
-  else { msg.className = "msg err"; msg.textContent = j.message; }
+  showHumbleLogin({status: "waiting", message: "Opening Humble sign-in…"});
+  try {
+    const r = await fetch("/api/login/humble", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"
+    });
+    if (!r.ok) throw new Error();
+    showHumbleLogin(await r.json());
+  } catch {
+    showHumbleLogin({status: "error", message: "Could not open Humble sign-in."});
+  }
 }
 
 function resetSteamDialog() {

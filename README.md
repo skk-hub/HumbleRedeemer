@@ -13,23 +13,24 @@
 
 1. Download the [latest release](../../releases/latest) for your OS (Windows `.exe`, macOS zip, Linux tar.gz). No install, no Python needed. On Windows you can grab the portable `HumbleRedeemer.exe` or run `HumbleRedeemer-<version>-Setup.exe` for a proper Start Menu install with an uninstaller.
 2. Run it. The dashboard opens at `http://127.0.0.1:5757` in whatever browser you use (Chrome, Firefox, Opera GX, anything).
-3. Sign in to Humble and Steam from the header chips (2FA/Steam Guard supported), then hit **▶ Full auto run**.
+3. Sign in to Humble and Steam from the header chips. Humble opens its own sign-in page in a dedicated browser window. Keep the window open while syncing. Steam supports Steam Guard.
+4. Run **Sync Humble** to read your current Library, or **▶ Full auto run** to also match and redeem eligible Steam keys. Claim Choice games and create gift links in your Humble Library.
 
 The dot on each chip only goes green when that service actually confirms your session, and the app rechecks every couple of minutes, so an expired login or a dropped connection shows up right away instead of mid run. Amber means you have a saved session but the service isn't answering right now (your connection, or Steam's Tuesday maintenance). Red means sign in. Hover the chip to see when it last checked.
 
 On Windows the app lives in the **system tray** (blue key icon by the clock): closing the browser tab just "minimizes" it. The app keeps running in the background, and reopening `http://127.0.0.1:5757` (or double-clicking the tray icon) brings it right back. Quit from the tray icon's menu or the ⏻ chip in the dashboard. Prefer a plain console window instead? Untick *Run in the system tray* in Settings.
 
-The Humble automation runs in a separate hidden browser using Chrome or Firefox; if neither is installed, Selenium usually downloads a private copy of Chrome automatically. Windows builds are signed (publisher: Charles Chambers). macOS builds are unsigned, so right-click and Open the first time.
+The Humble automation runs in a separate visible Chrome or Firefox window. If neither is installed, Selenium usually downloads a private copy of Chrome automatically. Published upstream Windows builds are signed by Charles Chambers. Local builds are unsigned.
 
 ## What it does
 
 - **Metrics dashboard.** Key pipeline, per service breakdown, redemption activity over time.
-- **Full auto mode.** Claim Choice games, sync Humble, sync Steam, match ownership, reveal and redeem every unowned key, then verify licenses, riding out Steam's rate limits with a countdown.
+- **Full auto mode.** Sync Humble and Steam, match ownership, reveal and redeem eligible unowned Steam keys, and verify licenses. The app waits out Steam's rate limits with a countdown.
 - **Three tier ownership matching.** Steam AppID, then normalized names (™/®/case/punctuation), then a conservative fuzzy pass whose "likely owned" hits you confirm with one click.
 - **Humble Choice auto-claim.** Walks every Choice/Monthly month you've ever had and claims everything unclaimed.
 - **Expiration tracking.** Keys with Humble deadlines get flagged before they die.
 - **Steam license verification.** Confirms your redeemed keys actually landed on your account, and stamps each spare with where the game's ownership actually came from.
-- **Giveaway page.** Finds your *duplicates* (keys for games you already own that were never consumed) and tells you which spares are genuinely safe to give away: license provenance traces whether the "spare" key is probably the very key that bought you the game. Click to copy, email drafts, a Reddit post generator, a names only list for DM giveaways, Humble gift link creation, and tracking for what you've given away.
+- **Giveaway page.** Finds duplicate keys for games you already own and checks license provenance before suggesting spares. Copy keys, draft posts, and track giveaways here. Create new gift links on Humble.
 - **Steam inventory page.** Scans your trading cards, backgrounds, emoticons, boosters and gems, pulls market prices, and lets you queue and list sales (one mobile confirmation per batch, or auto-confirm with your `identity_secret`). Proceeds are Steam wallet funds and Steam takes about 13%.
 - **Attention page.** Everything that can't auto-redeem: other-store keys with links for where to redeem them, dead keys with the Steam error decoded, expired keys, and the weird non-game stuff.
 - **GOG keys.** Tracked, matched, and listed with redeem links in the Attention page. The GOG sign-in and automatic redemption are switched off in this build while I rework them; redeem GOG keys by hand at [gog.com/redeem](https://www.gog.com/redeem) for now.

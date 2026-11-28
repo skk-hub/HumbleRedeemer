@@ -227,6 +227,7 @@ def api_state():
             "humble": humble.conn_state == "ok",
             "steam": steam.conn_state == "ok",
             "humble_conn": humble.connection(),
+            "humble_login": humble.login_state,
             "steam_conn": steam.connection(),
             "gog": gog.is_logged_in(),
             "gog_login": gog.login_state,
@@ -287,11 +288,9 @@ def api_settings():
 
 @app.post("/api/login/humble")
 def api_login_humble():
-    data = request.get_json(force=True) or {}
-    result = humble.login(
-        email=data.get("email"), password=data.get("password"),
-        code=data.get("code"), guard=data.get("guard"))
-    return jsonify(result)
+    if not request.is_json:
+        return jsonify({"status": "error", "message": "Expected a JSON request."}), 415
+    return jsonify(humble.login())
 
 
 @app.post("/api/login/steam")
