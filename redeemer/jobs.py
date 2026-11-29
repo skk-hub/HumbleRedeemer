@@ -164,8 +164,7 @@ class JobRunner:
         api_key = settings.get("steam_api_key", "").strip()
         steam_id = settings.get("steam_id_64", "").strip()
         self._say("Fetching owned Steam games...", phase="sync_steam")
-        if not (api_key and steam_id):
-            self._require_steam()
+        self._require_steam()
         owned = self.steam.get_owned_games(api_key, steam_id)
         self.store.replace_steam_library(owned)
         named = sum(bool(name) for name in self.store.get_steam_library().values())
@@ -247,7 +246,15 @@ class JobRunner:
         ids = params.get("ids")
         if ids:
             keys = [k for k in (self.store.get_key(i) for i in ids) if k]
-            keys = [k for k in keys if not k["redeem_status"]]
+            statuses = {"unowned", "not_owned_manual"}
+            if include_likely:
+                statuses.add("likely_owned")
+            eligible = [k for k in keys if k["service"] == "Steam" and not k["redeem_status"]
+                        and not k["is_expired"] and not k["is_gift"] and k["match_status"] in statuses]
+            skipped = len(keys) - len(eligible)
+            if skipped:
+                self._say(f"Skipped {skipped} selected entries outside the Steam redemption candidates.")
+            keys = eligible
         else:
             keys = self._candidate_keys(include_likely)
 

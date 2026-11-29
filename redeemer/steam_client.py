@@ -280,8 +280,12 @@ class SteamClient:
     # ---------------- library ----------------
 
     def get_owned_games(self, api_key="", steam_id=""):
-        """Fetch {appid: name}. Prefers the Web API (complete, has names);
-        otherwise enriches the signed-in store's owned App IDs with Steam titles."""
+        """Combine owned App IDs from the signed-in store and Web API."""
+        with self._lock:
+            session = self._session
+        if session and steam_id and steam_id != self._steamid_from_cookies(session):
+            raise RuntimeError("The SteamID64 in Settings does not match the signed-in Steam account.")
+        names = {}
         if api_key and steam_id:
             params = {
                 "key": api_key,
@@ -290,28 +294,28 @@ class SteamClient:
                 "include_played_free_games": 1,
                 "format": "json",
             }
-            r = requests.get(STEAM_OWNED_GAMES_API, params=params, timeout=60)
-            r.raise_for_status()
-            games = r.json().get("response", {}).get("games", []) or []
-            if games:
-                return {int(g["appid"]): g.get("name") or "" for g in games}
-            raise RuntimeError(
-                "Steam Web API returned no games — check the API key and SteamID64 "
-                "in Settings, and that your game details aren't set to private.")
-        # The store's owned IDs are authoritative. Other Steam pages supply
-        # titles for those IDs, including titles hidden from the profile list.
-        with self._lock:
-            session = self._session
+            try:
+                r = requests.get(STEAM_OWNED_GAMES_API, params=params, timeout=25)
+                r.raise_for_status()
+                games = r.json().get("response", {}).get("games", []) or []
+                names = {int(g["appid"]): g.get("name") or "" for g in games}
+            except (requests.RequestException, ValueError, TypeError, KeyError):
+                if session is None:
+                    raise RuntimeError("Could not load Steam ownership from the Web API.") from None
         if session is None:
-            raise RuntimeError("Set a Steam Web API key + SteamID64 in Settings, "
-                               "or sign in to Steam first.")
-        r = session.get(STEAM_USERDATA_API, timeout=60)
+            if names:
+                return names
+            raise RuntimeError("Sign in to Steam or check the Steam API settings.")
+        r = session.get(STEAM_USERDATA_API, timeout=25)
         r.raise_for_status()
         data = r.json()
         owned = data.get("rgOwnedApps", []) or []
         if not owned:
             raise RuntimeError("Steam returned an empty owned list — session may be stale.")
-        names = dict.fromkeys(map(int, owned), "")
+        for appid in owned:
+            names.setdefault(int(appid), "")
+        if all(names.values()):
+            return names
         token = None
         try:
             page = session.get(STEAM_COMMUNITY_GAMES, params={"tab": "all", "l": "english"},

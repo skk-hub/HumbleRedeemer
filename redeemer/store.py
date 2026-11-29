@@ -180,6 +180,10 @@ class Store:
                 # a later dispute can show what we knew when we handed it out
                 self._conn.execute(
                     "ALTER TABLE humble_keys ADD COLUMN given_snapshot TEXT NOT NULL DEFAULT ''")
+            if self._conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+                self._conn.execute("UPDATE humble_keys SET match_status='unmatched', match_score=0 "
+                                   "WHERE match_status='unowned'")
+                self._conn.execute("PRAGMA user_version=1")
             # Older builds treated missing Steam titles as evidence of non-ownership.
             self._conn.execute(
                 "UPDATE humble_keys SET match_status='unmatched', match_score=0 "
@@ -343,10 +347,14 @@ class Store:
                 appid: name or cached.get(appid, "") for appid, name in owned_app_details.items()
                 if name or cached.get(appid, "") != f"appid {appid}"
             }
+            library = {appid: titles.get(appid, "") for appid in owned_app_details}
+            if cached != library:
+                self._conn.execute("UPDATE humble_keys SET match_status='unmatched', match_score=0 "
+                                   "WHERE match_status='unowned'")
             self._conn.execute("DELETE FROM steam_library")
             self._conn.executemany(
                 "INSERT OR REPLACE INTO steam_library(appid,name,synced_at) VALUES(?,?,?)",
-                [(appid, titles.get(appid, ""), ts) for appid in owned_app_details],
+                [(appid, name, ts) for appid, name in library.items()],
             )
             self._conn.commit()
 

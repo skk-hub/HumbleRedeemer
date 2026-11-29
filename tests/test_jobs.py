@@ -96,17 +96,26 @@ class FakeStore:
 
 def make_key(id, human_name="Test Game", steam_app_id=None,
              redeemed_key_val="AAAAA-BBBBB-CCCCC", revealed=1,
-             redeem_status="", gamekey="gk", machine_name="mn"):
+             redeem_status="", gamekey="gk", machine_name="mn", match_status="unowned"):
     return {
         "id": id, "gamekey": gamekey, "machine_name": machine_name,
         "human_name": human_name, "steam_app_id": steam_app_id,
         "redeemed_key_val": redeemed_key_val, "revealed": revealed,
         "redeem_status": redeem_status,
+        "service": "Steam", "is_expired": 0, "is_gift": 0, "match_status": match_status,
     }
 
 
 def _runner(store, steam, humble=None):
     return JobRunner(store=store, humble=humble or object(), steam=steam, gog=None)
+
+
+def test_explicit_selection_skips_known_owned_keys():
+    key = make_key(1, match_status="owned_name")
+    store = FakeStore([key], DEFAULT_SETTINGS)
+    steam = FakeSteamClient(responses={key["redeemed_key_val"]: (0, "Redeemed")})
+    _runner(store, steam)._job_redeem({"ids": [1]})
+    assert store.get_key(1)["redeem_status"] == ""
 
 
 # ---------------- duplicate guard ----------------
