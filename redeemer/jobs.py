@@ -750,9 +750,17 @@ class JobRunner:
         if not queued:
             self._say("No items queued for sale. Set a price on inventory items first.")
             return
+        session = self.steam._session
+        existing_confirmations = None
+        if steamguard.has_secret():
+            try:
+                existing_confirmations = {c["id"] for c in steamguard.fetch_confirmations(session)}
+            except Exception as error:
+                self._say(f"Auto-confirm is unavailable for this batch: {error}")
         self._say(f"Listing {len(queued)} items on the Steam market...",
                   phase="list_market")
         listed = failed = 0
+        pending = []
         for i, it in enumerate(queued):
             if self._cancel.is_set():
                 break
@@ -761,6 +769,8 @@ class JobRunner:
                 it["assetid"], it["sale_price_cents"])
             if ok:
                 listed += 1
+                if needs_conf:
+                    pending.append(it["assetid"])
                 self.store.set_inventory_fields(
                     it["assetid"],
                     sale_state="pending" if needs_conf else "listed",
@@ -773,25 +783,19 @@ class JobRunner:
             time.sleep(1.5)
         self.store.log_event("list_market", detail=f"{listed} listed, {failed} failed")
 
-        # confirmations
         confirmed = 0
-        if steamguard.has_secret():
-            self._say("Approving pending market confirmations...", phase="confirm_market")
+        if pending and existing_confirmations is not None and not self._cancel.is_set():
+            self._say("Checking this batch's Market confirmations...", phase="confirm_market")
             try:
-                session = self.steam._session
-                confirmed, total = steamguard.accept_all_market_confirmations(session)
-                for it in queued:
-                    if it["assetid"] and self.store.get_inventory_asset(
-                            it["assetid"])["sale_state"] == "pending":
-                        self.store.set_inventory_fields(it["assetid"], sale_state="listed")
-                self._say(f"Auto-confirmed {confirmed} of {total} pending confirmations.")
+                confirmed = steamguard.accept_new_market_confirmations(
+                    session, existing_confirmations, len(pending))
+                for asset_id in pending:
+                    self.store.set_inventory_fields(asset_id, sale_state="listed")
+                self._say(f"Auto-confirmed {confirmed} Market listings from this batch.")
             except Exception as e:
-                self._say(f"Auto-confirm failed ({e}) — approve the listings in your "
-                          "Steam mobile app instead.")
-        else:
-            self._say(f"{listed} items listed and waiting for confirmation — open the "
-                      "Steam mobile app, go to Confirmations, and approve them. "
-                      "(Add your identity_secret in Settings to auto-confirm.)")
+                self._say(f"Auto-confirm did not finish: {e}")
+        elif pending:
+            self._say(f"{len(pending)} new listings await confirmation in Steam Guard.")
         self._say(f"Market listing finished — {listed} listed, {failed} failed"
                   + (f", {confirmed} auto-confirmed" if confirmed else "") + ".")
 

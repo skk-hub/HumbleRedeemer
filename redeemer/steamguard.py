@@ -18,9 +18,12 @@ Getting the secret requires setting up the authenticator via Steam Desktop
 Authenticator (SDA) or extracting a maFile; the stock Steam app never
 exposes it.
 """
+import base64
 import json
 import os
 import time
+from pathlib import Path
+from urllib.parse import unquote
 
 import requests
 
@@ -31,8 +34,8 @@ SECRET_FILE = ".steamguard"
 MOBILECONF = "https://steamcommunity.com/mobileconf"
 # Steam renamed the confirmation tags across app versions; try the modern
 # react-flow value first, fall back to the older one.
-LIST_TAGS = ("list", "conf")
-ACCEPT_TAGS = ("accept", "allow")
+LIST_TAGS = ("conf", "list")
+ACCEPT_TAGS = ("conf", "allow")
 
 
 def load_secret():
@@ -81,14 +84,52 @@ def has_secret():
 def _params(secret, tag):
     ts = int(time.time())
     key = _guard.generate_confirmation_key(
-        secret["identity_secret"], tag, ts)
-    # generate_confirmation_key returns bytes (base64 already handled by lib
-    # in some versions); normalize to str
-    if isinstance(key, bytes):
-        import base64
-        key = base64.b64encode(key).decode()
+        base64.b64decode(secret["identity_secret"], validate=True), tag, ts)
     return {"p": secret["device_id"], "a": secret["steamid"],
-            "k": key, "t": ts, "m": "react"}
+            "k": base64.b64encode(key).decode("ascii"), "t": ts, "m": "react"}
+
+
+def _cli_mobile_session(session, secret):
+    """Read the matching CLI account without copying its access token to app settings."""
+    root = os.environ.get("APPDATA")
+    if not root:
+        return None
+    steamid = secret["steamid"]
+    if not any(cookie.name == "steamLoginSecure"
+               and unquote(cookie.value or "").split("||", 1)[0] == steamid
+               for cookie in session.cookies):
+        return None
+    for path in (Path(root) / "steamguard-cli" / "maFiles").glob("*.maFile"):
+        try:
+            account = json.loads(path.read_text(encoding="utf-8-sig"))
+            if (str(account.get("steam_id")) != steamid
+                    or account.get("identity_secret") != secret["identity_secret"]):
+                continue
+            token = (account.get("tokens") or {}).get("access_token")
+            device_id = account.get("device_id")
+            if token and device_id:
+                return device_id, {
+                    "steamid": steamid, "dob": "",
+                    "steamLoginSecure": steamid + "||" + token,
+                }
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def _confirmation_request(session, secret, endpoint, tag, **fields):
+    cli = _cli_mobile_session(session, secret)
+    signed = dict(secret, device_id=cli[0]) if cli else secret
+    params = {**_params(signed, tag), "tag": tag, **fields}
+    options = {"params": params, "allow_redirects": False, "timeout": 30}
+    try:
+        if cli:
+            return requests.get(f"{MOBILECONF}/{endpoint}", cookies=cli[1], **options).json()
+        return session.get(f"{MOBILECONF}/{endpoint}", **options).json()
+    except ValueError:
+        raise RuntimeError("Steam did not return confirmation data.") from None
+    except requests.RequestException:
+        raise RuntimeError("Could not contact Steam for confirmation.") from None
 
 
 def fetch_confirmations(session):
@@ -100,14 +141,13 @@ def fetch_confirmations(session):
         raise RuntimeError("No identity_secret saved — add it in Settings, or confirm on your phone.")
     last_err = ""
     for tag in LIST_TAGS:
-        p = _params(secret, tag)
-        p["tag"] = tag
-        r = session.get(f"{MOBILECONF}/getlist", params=p, timeout=30)
         try:
-            data = r.json()
-        except ValueError:
-            last_err = "Steam did not return confirmation JSON (session may lack mobile auth)."
+            data = _confirmation_request(session, secret, "getlist", tag)
+        except RuntimeError as error:
+            last_err = str(error)
             continue
+        if data.get("needauth") or data.get("needsauth"):
+            raise RuntimeError("Steam needs a valid mobile session. Sign in again in Steam Guard CLI.")
         if data.get("success"):
             out = []
             for c in data.get("conf", []) or []:
@@ -131,29 +171,30 @@ def accept_confirmation(session, conf_id, nonce):
         raise RuntimeError("No identity_secret saved.")
     last_err = ""
     for tag in ACCEPT_TAGS:
-        p = _params(secret, tag)
-        p.update({"tag": tag, "op": "allow", "cid": conf_id, "ck": nonce})
-        r = session.get(f"{MOBILECONF}/ajaxop", params=p, timeout=30)
         try:
-            data = r.json()
-        except ValueError:
-            last_err = "Steam did not return JSON for the confirmation op."
+            data = _confirmation_request(
+                session, secret, "ajaxop", tag, op="allow", cid=conf_id, ck=nonce)
+        except RuntimeError as error:
+            last_err = str(error)
             continue
+        if data.get("needauth") or data.get("needsauth"):
+            raise RuntimeError("Steam needs a valid mobile session. Sign in again in Steam Guard CLI.")
         if data.get("success"):
             return True
         last_err = data.get("message") or "Steam rejected the confirmation."
     raise RuntimeError(last_err or "Could not accept confirmation.")
 
 
-def accept_all_market_confirmations(session):
-    """Approve every pending market-listing confirmation. Returns count.
-    Confirmation type 3 is market listings (2 is trade offers) — we only
-    touch market ones so this never auto-approves a trade."""
-    confs = fetch_confirmations(session)
-    done = 0
+def accept_new_market_confirmations(session, existing_ids, expected_count):
+    """Approve a new Market batch only when its confirmation count matches."""
+    if expected_count <= 0:
+        return 0
+    confs = [c for c in fetch_confirmations(session)
+             if c["id"] and c["nonce"] and c["id"] not in existing_ids
+             and str(c["type"]) in ("3", "MarketListing", "market")]
+    if len(confs) != expected_count:
+        raise RuntimeError("New Market confirmations did not match this batch. Review them in Steam Guard.")
     for c in confs:
-        if str(c.get("type")) in ("3", "MarketListing", "market"):
-            if accept_confirmation(session, c["id"], c["nonce"]):
-                done += 1
-            time.sleep(0.5)
-    return done, len(confs)
+        accept_confirmation(session, c["id"], c["nonce"])
+        time.sleep(0.5)
+    return len(confs)
