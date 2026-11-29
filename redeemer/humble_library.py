@@ -305,13 +305,14 @@ class HumbleLibrary:
             return False, "This key is unavailable. Check it in your Humble Library."
         if data["redeemed_key_val"]:
             return True, data["redeemed_key_val"]
-        integration = frame.resolve(key.get("keyIntegrationId"))
-        if (data["keyindex"] is None or integration
-                or frame.resolve(entitlements.get("redemptionGroups"))):
+        if data["keyindex"] is None:
+            return False, "Humble does not offer a Steam code reveal for this key right now."
+        if frame.resolve(entitlements.get("redemptionGroups")):
             return False, "This key requires a selection on Humble. Open it in your Library."
+        integration = frame.resolve(key.get("keyIntegrationId"))
         path = LIBRARY_PATH + "/" + quote(parent_id, safe="")
         action = self._action(reversed(frame.scripts), "redeemEntitlementAction")
-        response = _Flight(self._request(path, action, [key_id, None]))
+        response = _Flight(self._request(path, action, [key_id, integration or "$undefined"]))
         for result in response.models.values():
             if isinstance(result, dict) and result.get("success") is True:
                 value = response.resolve(result.get("key"))
@@ -331,7 +332,8 @@ def _library_key(frame, key, parent_id, row=None):
     expired = any(get(flag) is True for flag in ("expired", "revoked"))
     gifted = get("giftStatus") == "gifted"
     standard_steam = (key_type == "steam" and get("redeemable") is True
-                      and not get("directRedeem") and not get("keyIntegrationId")
+                      and not get("directRedeem")
+                      and get("keyIntegrationId") in (None, "", "steam")
                       and not get("preOrdered") and not get("outOfStock")
                       and not expired and not gifted)
     return {

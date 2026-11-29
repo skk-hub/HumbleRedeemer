@@ -70,3 +70,11 @@ def test_gifted_and_out_of_stock_keys_are_ineligible_for_reveal():
     }, "bundle", row)
     assert gifted["keyindex"] is None
     assert gifted["redeemed_key_val"] == ""
+
+
+def test_standard_steam_integration_can_reveal_a_code():
+    frame = _Flight("")
+    row = library_row("a")
+    key = {**row["entitlements"]["keys"][0], "keyIntegrationId": "steam"}
+    assert _library_key(frame, key, "bundle", row)["keyindex"] == 0
+    assert _library_key(frame, {**key, "directRedeem": True}, "bundle", row)["keyindex"] is None

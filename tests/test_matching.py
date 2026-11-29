@@ -122,11 +122,11 @@ def test_match_unowned_when_nothing_clears_any_tier():
     assert appid is None
 
 
-def test_match_empty_name_is_unowned_and_does_not_raise():
+def test_match_empty_name_is_unknown_without_an_app_id():
     owned = {400: "Some Game"}
     m = matching.Matcher(owned, fuzzy_threshold=90)
     status, appid, _, score = m.match("", steam_app_id=None)
-    assert status == "unowned"
+    assert status == "unmatched"
     assert appid is None
     assert score == 0
 
