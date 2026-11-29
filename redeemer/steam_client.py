@@ -4,6 +4,8 @@ Login is GUI-driven (username/password posted to the API; Steam Guard code on a
 second call). Sessions persist to the same .steamcookies file the original
 script used.
 """
+import html
+import json
 import re
 import threading
 import time
@@ -19,6 +21,8 @@ STEAM_LICENSES_PAGE = "https://store.steampowered.com/account/licenses/"
 STEAM_REDEEM_API = "https://store.steampowered.com/account/ajaxregisterkey/"
 STEAM_OWNED_GAMES_API = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
 STEAM_USERDATA_API = "https://store.steampowered.com/dynamicstore/userdata/"
+STEAM_APP_CATALOG_API = "https://api.steampowered.com/IStoreService/GetAppList/v1/"
+STEAM_COMMUNITY_GAMES = "https://steamcommunity.com/my/games/"
 # app 753 (Steam) context 1 is the gifts inventory — multi-pack extras,
 # guest passes, tradable gift copies
 STEAM_GIFT_INVENTORY_API = "https://steamcommunity.com/inventory/{steamid}/753/1"
@@ -277,7 +281,7 @@ class SteamClient:
 
     def get_owned_games(self, api_key="", steam_id=""):
         """Fetch {appid: name}. Prefers the Web API (complete, has names);
-        falls back to the store session's dynamicstore data (appids only)."""
+        otherwise enriches the signed-in store's owned App IDs with Steam titles."""
         if api_key and steam_id:
             params = {
                 "key": api_key,
@@ -290,11 +294,12 @@ class SteamClient:
             r.raise_for_status()
             games = r.json().get("response", {}).get("games", []) or []
             if games:
-                return {g["appid"]: g.get("name", "") for g in games if g.get("name")}
+                return {int(g["appid"]): g.get("name") or "" for g in games}
             raise RuntimeError(
                 "Steam Web API returned no games — check the API key and SteamID64 "
                 "in Settings, and that your game details aren't set to private.")
-        # Fallback: dynamicstore (needs logged-in session; returns appids w/o names)
+        # The store's owned IDs are authoritative. Other Steam pages supply
+        # titles for those IDs, including titles hidden from the profile list.
         with self._lock:
             session = self._session
         if session is None:
@@ -306,7 +311,60 @@ class SteamClient:
         owned = data.get("rgOwnedApps", []) or []
         if not owned:
             raise RuntimeError("Steam returned an empty owned list — session may be stale.")
-        return {appid: f"appid {appid}" for appid in owned}
+        names = dict.fromkeys(map(int, owned), "")
+        token = None
+        try:
+            page = session.get(STEAM_COMMUNITY_GAMES, params={"tab": "all", "l": "english"},
+                               timeout=20)
+            page.raise_for_status()
+            token = re.search(r'"webapi_token"\s*:\s*"([^"]+)"', html.unescape(page.text))
+            pattern = r'''(?:\bg_rgGames\s*=|["']rgGames["']\s*:)\s*(?=\[)'''
+            source = page.text
+            marker = re.search(pattern, source)
+            if not marker:
+                source = html.unescape(source)
+                marker = re.search(pattern, source)
+            if marker:
+                games, _ = json.JSONDecoder().raw_decode(source, marker.end())
+                for game in games:
+                    appid = int(game["appid"])
+                    title = game.get("name")
+                    if appid in names and isinstance(title, str) and title.strip():
+                        names[appid] = title
+        except (requests.RequestException, ValueError, TypeError, KeyError):
+            pass
+        if not all(names.values()):
+            try:
+                if not token:
+                    page = session.get(STEAM_KEYS_PAGE, timeout=20)
+                    page.raise_for_status()
+                    token = re.search(r'"webapi_token"\s*:\s*"([^"]+)"', html.unescape(page.text))
+                if token:
+                    self._fill_catalog_titles(names, token[1])
+            except (requests.RequestException, ValueError, TypeError, KeyError):
+                pass
+        return names
+
+    def _fill_catalog_titles(self, names, access_token):
+        missing = {appid for appid, name in names.items() if not name}
+        cursor = 0
+        for _ in range(25):
+            reply = requests.get(STEAM_APP_CATALOG_API, params={
+                "access_token": access_token, "include_games": "true", "include_dlc": "true",
+                "include_software": "true", "max_results": 50000, "last_appid": cursor,
+            }, timeout=30)
+            reply.raise_for_status()
+            data = reply.json()["response"]
+            for app in data.get("apps", []):
+                appid = int(app["appid"])
+                title = app.get("name")
+                if appid in missing and isinstance(title, str) and title.strip():
+                    names[appid] = title
+                    missing.remove(appid)
+            cursor_next = int(data.get("last_appid") or 0)
+            if not missing or not data.get("have_more_results") or cursor_next <= cursor:
+                return
+            cursor = cursor_next
 
     # ---------------- licenses ----------------
 

@@ -6,7 +6,7 @@ Three tiers, most to least certain:
                     trademark glyphs, 'and'/'&', unicode forms ignored).
   3. likely_owned — high fuzzy similarity; surfaced for review in the UI,
                     never silently skipped or silently redeemed.
-Everything else is 'unowned' (a redemption candidate if it's a Steam key).
+Titles with insufficient Steam metadata stay unmatched.
 """
 import re
 import unicodedata
@@ -50,27 +50,29 @@ class Matcher:
         self.owned = owned_app_details
         self.threshold = int(fuzzy_threshold)
         self.by_norm = {}
+        self.loose_list = []
+        self.complete_names = bool(owned_app_details)
         for appid, name in owned_app_details.items():
-            self.by_norm.setdefault(normalize(name), (appid, name))
-        self.loose_list = [
-            (normalize_loose(name), appid, name)
-            for appid, name in owned_app_details.items()
-        ]
+            norm = normalize(name)
+            if not norm or norm == f"appid {appid}":
+                self.complete_names = False
+                continue
+            self.by_norm.setdefault(norm, (appid, name))
+            self.loose_list.append((normalize_loose(name), appid, name))
 
     def match(self, human_name, steam_app_id=None):
         """Returns (match_status, appid, matched_name, score)."""
         # Tier 1: appid
-        if steam_app_id:
-            try:
-                appid = int(steam_app_id)
-            except (TypeError, ValueError):
-                appid = None
-            if appid and appid in self.owned:
-                return ("owned_appid", appid, self.owned[appid], 100)
+        try:
+            appid = int(steam_app_id or 0)
+        except (TypeError, ValueError):
+            appid = 0
+        if appid > 0 and appid in self.owned:
+            return ("owned_appid", appid, self.owned[appid], 100)
 
         norm = normalize(human_name)
         if not norm:
-            return ("unowned", None, "", 0)
+            return ("unmatched", None, "", 0)
 
         # Tier 2: exact normalized name
         hit = self.by_norm.get(norm)
@@ -80,16 +82,17 @@ class Matcher:
         # Tier 3: conservative fuzzy on edition-stripped names
         loose = normalize_loose(human_name)
         best = (0, None, "")
-        for cand_norm, appid, name in self.loose_list:
+        for cand_norm, candidate_id, name in self.loose_list:
             if not cand_norm:
                 continue
             score = fuzz.token_sort_ratio(loose, cand_norm)
             if score > best[0]:
-                best = (score, appid, name)
+                best = (score, candidate_id, name)
         if best[0] >= self.threshold:
             return ("likely_owned", best[1], best[2], best[0])
 
-        return ("unowned", None, "", best[0])
+        status = "unowned" if self.complete_names or (appid > 0 and self.owned) else "unmatched"
+        return (status, None, "", best[0])
 
 
 def match_all(store, fuzzy_threshold=90, progress=None):
@@ -108,10 +111,11 @@ def match_all(store, fuzzy_threshold=90, progress=None):
         if key["match_status"] in ("owned_manual", "not_owned_manual"):
             counts[key["match_status"]] = counts.get(key["match_status"], 0) + 1
             continue
-        status, appid, name, score = matcher.match(
-            key["human_name"], key["steam_app_id"]
-        )
-        counts[status] = counts.get(status, 0) + 1
+        if key.get("service", "Steam") != "Steam":
+            status, appid, name, score = "unmatched", None, "", 0
+        else:
+            status, appid, name, score = matcher.match(key["human_name"], key["steam_app_id"])
+            counts[status] = counts.get(status, 0) + 1
         if (status != key["match_status"] or (appid or 0) != (key["match_appid"] or 0)
                 or score != key["match_score"]):
             store.set_key_fields(

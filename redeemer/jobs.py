@@ -168,11 +168,14 @@ class JobRunner:
             self._require_steam()
         owned = self.steam.get_owned_games(api_key, steam_id)
         self.store.replace_steam_library(owned)
-        self.store.log_event("sync_steam", detail=f"{len(owned)} owned apps")
-        self._say(f"Steam library synced: {len(owned)} owned apps.")
+        named = sum(bool(name) for name in self.store.get_steam_library().values())
+        summary = f"{len(owned)} owned apps, {named} with titles"
+        self.store.log_event("sync_steam", detail=summary)
+        self._say(f"Steam library synced: {summary}.")
 
     def _job_match(self, params):
-        if self.store.steam_library_count() == 0:
+        owned = self.store.get_steam_library()
+        if not owned or any(name == f"appid {appid}" for appid, name in owned.items()):
             self._job_sync_steam({})
         settings = self.store.get_settings()
         threshold = int(float(settings.get("fuzzy_threshold", "90")))
@@ -181,14 +184,15 @@ class JobRunner:
             self.store, threshold,
             progress=lambda c, t, name: self._progress(c, t))
         self.store.log_event("match", detail=str(counts))
-        pretty = ", ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
+        pretty = ", ".join(f"{'unknown' if k == 'unmatched' else k}: {v}"
+                           for k, v in sorted(counts.items()))
         self._say(f"Matching complete — {pretty}")
 
     def _candidate_keys(self, include_likely=False):
         """Steam keys with no terminal status that we don't think you own."""
-        statuses = "('unowned','unmatched','not_owned_manual')"
+        statuses = "('unowned','not_owned_manual')"
         if include_likely:
-            statuses = "('unowned','unmatched','not_owned_manual','likely_owned')"
+            statuses = "('unowned','not_owned_manual','likely_owned')"
         return self.store.get_keys(
             "service='Steam' AND is_expired=0 AND is_gift=0 AND redeem_status='' "
             f"AND match_status IN {statuses}")

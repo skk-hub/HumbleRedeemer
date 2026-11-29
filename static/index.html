@@ -738,7 +738,7 @@ function renderTiles(m) {
     tile(m.total_keys, "Humble keys found", `${m.steam_keys} Steam · ${m.total_keys - m.steam_keys} other stores`) +
     tile(m.candidates, "Ready to redeem", "unowned Steam keys with no result yet") +
     tile(m.unrevealed_steam, "Unrevealed Steam keys", "hidden on Humble until revealed") +
-    tile(m.likely_owned, "Needs review", "probable duplicates — confirm in Library") +
+    tile(m.likely_owned + (m.unknown_ownership || 0), "Needs review", "uncertain Steam ownership") +
     tile(done, "Processed", `${m.redeemed} redeemed · ${m.already_owned} already owned · ${m.errored} errored`
       + (m.license_count ? `<br>${m.license_verified}/${m.redeemed} verified in Steam licenses` : "")) +
     tile(m.steam_library, "Steam library size", m.steam_synced_at ? "synced " + m.steam_synced_at : "not synced yet") +
@@ -857,8 +857,9 @@ function visibleRows() {
     if (q && !g.human_name.toLowerCase().includes(q)) return false;
     switch (filter) {
       case "candidates": return g.service === "Steam" && !g.redeem_status && !g.is_expired && !g.is_gift
-        && !["owned_appid","owned_name","owned_manual","likely_owned"].includes(g.match_status);
-      case "review": return g.match_status === "likely_owned";
+        && ["unowned","not_owned_manual"].includes(g.match_status);
+      case "review": return g.service === "Steam" && !g.redeem_status && !g.is_expired && !g.is_gift
+        && ["likely_owned","unmatched"].includes(g.match_status);
       case "unrevealed": return !g.revealed && g.service === "Steam";
       case "redeemed": return g.redeem_status === "redeemed";
       case "unverified": return g.redeem_status === "redeemed" && !g.steam_license;
@@ -881,6 +882,9 @@ function matchCell(g) {
       <button class="btn" style="padding:2px 8px;font-size:11.5px" onclick="mark(${g.id},'owned_manual')">own it</button>
       <button class="btn" style="padding:2px 8px;font-size:11.5px" onclick="mark(${g.id},'not_owned_manual')">don't</button>`;
     case "unowned": return `<span class="mini">not owned</span>`;
+    case "unmatched": return g.service === "Steam" && !g.redeem_status
+      ? `<span class="tag warn">unknown</span>`
+      : `<span class="mini">—</span>`;
     default: return `<span class="mini">—</span>`;
   }
 }
