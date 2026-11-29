@@ -345,30 +345,50 @@ class SteamClient:
                     token = re.search(r'"webapi_token"\s*:\s*"([^"]+)"', html.unescape(page.text))
                 if token:
                     self._fill_catalog_titles(names, token[1])
-            except (requests.RequestException, ValueError, TypeError, KeyError):
+            except (requests.RequestException, ValueError, TypeError, KeyError, RuntimeError):
                 pass
         return names
 
     def _fill_catalog_titles(self, names, access_token):
         missing = {appid for appid, name in names.items() if not name}
+        for appid, title in self._catalog_titles({"access_token": access_token}):
+            if appid in missing:
+                names[appid] = title
+                missing.remove(appid)
+                if not missing:
+                    return
+
+    def catalog_titles(self, api_key):
+        """Iterate Steam's catalog with the configured Web API key."""
+        return self._catalog_titles({"key": api_key})
+
+    def _catalog_titles(self, credentials):
         cursor = 0
         for _ in range(25):
-            reply = requests.get(STEAM_APP_CATALOG_API, params={
-                "access_token": access_token, "include_games": "true", "include_dlc": "true",
-                "include_software": "true", "max_results": 50000, "last_appid": cursor,
-            }, timeout=30)
-            reply.raise_for_status()
-            data = reply.json()["response"]
-            for app in data.get("apps", []):
-                appid = int(app["appid"])
-                title = app.get("name")
-                if appid in missing and isinstance(title, str) and title.strip():
-                    names[appid] = title
-                    missing.remove(appid)
-            cursor_next = int(data.get("last_appid") or 0)
-            if not missing or not data.get("have_more_results") or cursor_next <= cursor:
+            try:
+                reply = requests.get(STEAM_APP_CATALOG_API, params={
+                    **credentials, "include_games": "true", "include_dlc": "true",
+                    "include_software": "true", "max_results": 50000, "last_appid": cursor,
+                }, timeout=25)
+                reply.raise_for_status()
+                data = reply.json()["response"]
+                apps = data["apps"]
+                if not isinstance(apps, list):
+                    raise ValueError
+                cursor_next = int(data.get("last_appid") or 0)
+                for app in apps:
+                    appid = int(app["appid"])
+                    title = app.get("name")
+                    if appid > 0 and isinstance(title, str) and title.strip():
+                        yield appid, title
+            except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
+                raise RuntimeError("Steam's title catalog could not be read.") from None
+            if not data.get("have_more_results"):
                 return
+            if cursor_next <= cursor:
+                break
             cursor = cursor_next
+        raise RuntimeError("Steam's title catalog did not reach its last page.")
 
     # ---------------- licenses ----------------
 

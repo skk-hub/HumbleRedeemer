@@ -188,7 +188,7 @@ class Store:
             self._conn.execute(
                 "UPDATE humble_keys SET match_status='unmatched', match_score=0 "
                 "WHERE match_status='unowned' AND (service!='Steam' OR "
-                "(COALESCE(steam_app_id,0)=0 AND (NOT EXISTS (SELECT 1 FROM steam_library) "
+                "(COALESCE(NULLIF(steam_app_id,0),match_appid,0)=0 AND (NOT EXISTS (SELECT 1 FROM steam_library) "
                 "OR EXISTS (SELECT 1 FROM steam_library WHERE name='' OR name='appid ' || appid))))")
             self._conn.commit()
 

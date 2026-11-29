@@ -44,11 +44,35 @@ def normalize_loose(name):
     return _SPACES.sub(" ", s).strip()
 
 
+def catalog_name(name):
+    # Keep meaningful punctuation and edition suffixes for catalog identification.
+    name = name.translate(str.maketrans({"™": "", "®": "", "’": "'", "–": "-", "—": "-"}))
+    return _SPACES.sub(" ", unicodedata.normalize("NFKC", name).casefold()).strip()
+
+
+def unique_catalog_matches(titles, catalog):
+    wanted = {catalog_name(title) for title in titles if title}
+    matches = {}
+    ambiguous = set()
+    for appid, name in catalog:
+        normalized = catalog_name(name)
+        if normalized not in wanted or normalized in ambiguous:
+            continue
+        previous = matches.get(normalized)
+        if previous is not None and previous[0] != appid:
+            ambiguous.add(normalized)
+            del matches[normalized]
+        else:
+            matches[normalized] = (appid, name)
+    return matches
+
+
 class Matcher:
-    def __init__(self, owned_app_details, fuzzy_threshold=90):
+    def __init__(self, owned_app_details, fuzzy_threshold=90, catalog=None):
         """owned_app_details: {appid: name}"""
         self.owned = owned_app_details
         self.threshold = int(fuzzy_threshold)
+        self.catalog = catalog or {}
         self.by_norm = {}
         self.loose_list = []
         self.complete_names = bool(owned_app_details)
@@ -79,6 +103,16 @@ class Matcher:
         if hit:
             return ("owned_name", hit[0], hit[1], 100)
 
+        # A unique store title connects a Humble title to the complete owned
+        # ID set even when some of the Steam library's titles are unavailable.
+        catalog_hit = self.catalog.get(catalog_name(human_name)) if not appid else None
+        if catalog_hit and self.owned:
+            target_id, target_title = catalog_hit
+            if target_id in self.owned:
+                return ("owned_appid", target_id, target_title, 100)
+        else:
+            target_id = target_title = None
+
         # Tier 3: conservative fuzzy on edition-stripped names
         loose = normalize_loose(human_name)
         best = (0, None, "")
@@ -90,19 +124,21 @@ class Matcher:
                 best = (score, candidate_id, name)
         if best[0] >= self.threshold:
             return ("likely_owned", best[1], best[2], best[0])
+        if target_id:
+            return ("unowned", target_id, target_title, 100)
 
         status = "unowned" if self.complete_names or (appid > 0 and self.owned) else "unmatched"
         return (status, None, "", best[0])
 
 
-def match_all(store, fuzzy_threshold=90, progress=None):
+def match_all(store, fuzzy_threshold=90, progress=None, catalog=None):
     """Re-match every Humble key against the synced Steam library.
 
     Manual review decisions (owned_manual / not_owned_manual) are preserved.
     Returns counts by resulting status.
     """
     owned = store.get_steam_library()
-    matcher = Matcher(owned, fuzzy_threshold)
+    matcher = Matcher(owned, fuzzy_threshold, catalog)
     keys = store.get_keys()
     counts = {}
     for i, key in enumerate(keys):

@@ -122,6 +122,17 @@ def test_match_unowned_when_nothing_clears_any_tier():
     assert appid is None
 
 
+def test_unique_catalog_titles_resolve_ownership_when_owned_names_are_missing():
+    catalog = matching.unique_catalog_matches(
+        ["One Game", "Two Game", "Ambiguous Game"],
+        [(400, "One Game™"), (500, "Two Game"), (600, "Ambiguous Game"), (700, "Ambiguous Game")],
+    )
+    matcher = matching.Matcher({400: ""}, catalog=catalog)
+    assert matcher.match("One Game")[:2] == ("owned_appid", 400)
+    assert matcher.match("Two Game")[:2] == ("unowned", 500)
+    assert matcher.match("Ambiguous Game")[0] == "unmatched"
+
+
 def test_match_empty_name_is_unknown_without_an_app_id():
     owned = {400: "Some Game"}
     m = matching.Matcher(owned, fuzzy_threshold=90)

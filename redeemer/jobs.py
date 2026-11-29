@@ -176,11 +176,27 @@ class JobRunner:
         owned = self.store.get_steam_library()
         if not owned or any(name == f"appid {appid}" for appid, name in owned.items()):
             self._job_sync_steam({})
+            owned = self.store.get_steam_library()
         settings = self.store.get_settings()
         threshold = int(float(settings.get("fuzzy_threshold", "90")))
+        catalog = {}
+        api_key = settings.get("steam_api_key", "").strip()
+        if api_key and any(not name for name in owned.values()):
+            titles = {key["human_name"] for key in self.store.get_keys(
+                "service='Steam' AND COALESCE(steam_app_id,0)=0 AND redeem_status='' "
+                "AND is_expired=0 AND is_gift=0")
+                if key["match_status"] not in ("owned_manual", "not_owned_manual")}
+            if titles:
+                self._say("Checking exact Steam catalog titles...", phase="match")
+                try:
+                    catalog = matching.unique_catalog_matches(titles, self.steam.catalog_titles(api_key))
+                except RuntimeError as error:
+                    self._say(str(error))
+            if self._cancel.is_set():
+                return
         self._say("Matching Humble entries against your Steam library...", phase="match")
         counts = matching.match_all(
-            self.store, threshold,
+            self.store, threshold, catalog=catalog,
             progress=lambda c, t, name: self._progress(c, t))
         self.store.log_event("match", detail=str(counts))
         pretty = ", ".join(f"{'unknown' if k == 'unmatched' else k}: {v}"
